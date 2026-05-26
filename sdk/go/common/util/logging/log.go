@@ -58,11 +58,12 @@ var (
 )
 
 var (
-	handlerMu   sync.RWMutex
-	primary     slog.Handler = discardHandler{} // regular log output (stderr / file)
-	sinkHandler slog.Handler                    // encrypted log handler, nil when inactive
-	logFilePath string
-	logFile     *os.File
+	handlerMu      sync.RWMutex
+	primary        slog.Handler = discardHandler{} // regular log output (stderr / file)
+	primaryWrapper func(slog.Handler) slog.Handler  // optional wrapper for the primary handler
+	sinkHandler    slog.Handler                     // encrypted log handler, nil when inactive
+	logFilePath    string
+	logFile        *os.File
 )
 
 func init() {
@@ -74,11 +75,26 @@ func init() {
 // handlerMu held for writing. slog.SetDefault is safe for concurrent use
 // with readers, so no additional synchronisation is needed.
 func rebuildLogger() {
-	var h slog.Handler = formattingHandler{inner: filteringHandler{inner: primary}}
+	var p slog.Handler = formattingHandler{inner: filteringHandler{inner: primary}}
+	if primaryWrapper != nil {
+		p = primaryWrapper(p)
+	}
+	var h slog.Handler = p
 	if sinkHandler != nil {
-		h = &teeHandler{primary: h, sink: sinkHandler}
+		h = &teeHandler{primary: p, sink: sinkHandler}
 	}
 	slog.SetDefault(slog.New(h))
+}
+
+// SetPrimaryWrapper installs a function that wraps the primary
+// handler.  This is used to transform attributes (e.g. decode
+// property value bytes to readable strings) before they reach the
+// primary log output.  Pass nil to remove the wrapper.
+func SetPrimaryWrapper(w func(slog.Handler) slog.Handler) {
+	handlerMu.Lock()
+	defer handlerMu.Unlock()
+	primaryWrapper = w
+	rebuildLogger()
 }
 
 // SetSinkHandler installs an additional slog.Handler that receives a
